@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Generated artifacts (regenerate with the CLI)
+data/
+models/
+
+# Secrets and local config
+.env
+*.key
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

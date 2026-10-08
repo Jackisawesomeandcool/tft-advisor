@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TFT Advisor</title>
+<style>
+  :root{--bg:#0f1218;--panel:#171c26;--line:#262d3b;--text:#e6e9ef;--muted:#8b94a7;--accent:#5eead4;--bad:#f87171;--good:#4ade80}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+  main{max-width:960px;margin:0 auto;padding:24px 16px 64px}
+  h1{font-size:22px;margin:0 0 4px} .sub{color:var(--muted);margin:0 0 20px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px} @media(max-width:760px){.grid{grid-template-columns:1fr}}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 10px}
+  .row{display:flex;gap:8px;margin-bottom:8px}
+  select,button{background:#0f1218;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit}
+  select{flex:1;min-width:0} button{cursor:pointer} button:hover{border-color:var(--accent)}
+  button.primary{background:var(--accent);color:#06201c;border-color:var(--accent);font-weight:600}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;min-height:28px}
+  .chip{background:#1f2634;border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:13px;cursor:pointer}
+  .chip:hover{border-color:var(--bad)} .empty{color:var(--muted);font-size:13px}
+  .actions{display:flex;gap:10px;margin:16px 0;flex-wrap:wrap}
+  .card{border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px;background:#131823}
+  .card.best{border-color:var(--accent)} .card h3{margin:0 0 4px;font-size:16px}
+  .stats{color:var(--muted);font-size:13px} .stats b{color:var(--text)}
+  .good{color:var(--good)} .bad{color:var(--bad)}
+  ul{margin:6px 0 0;padding-left:18px;color:var(--muted);font-size:13px}
+  #err{color:var(--bad);margin:8px 0} .foot{color:var(--muted);font-size:12px;margin-top:28px}
+</style>
+</head>
+<body>
+<main>
+  <h1>TFT Advisor</h1>
+  <p class="sub">Pick what you're holding and what you're offered. A gradient-boosted model trained on match data ranks your options.</p>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>Augments you already have</h2>
+      <div class="row"><select id="heldSel"></select><button data-add="held">Add</button></div>
+      <div class="chips" id="heldChips"></div>
+    </div>
+    <div class="panel">
+      <h2>Items you hold</h2>
+      <div class="row"><select id="itemSel"></select><button data-add="items">Add</button></div>
+      <div class="chips" id="itemChips"></div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:16px">
+    <h2>Augments offered now (up to 3)</h2>
+    <div class="row"><select id="offerSel"></select><button data-add="offered">Add</button></div>
+    <div class="chips" id="offerChips"></div>
+  </div>
+
+  <div class="actions">
+    <button class="primary" id="rankBtn">Rank offered augments</button>
+    <button class="primary" id="buildBtn">Recommend a build</button>
+  </div>
+  <div id="err"></div>
+  <div id="out"></div>
+  <p class="foot" id="foot"></p>
+</main>
+
+<script>
+const state = {held: [], items: [], offered: []};
+const limits = {held: 3, items: 40, offered: 3};
+const sels = {held: 'heldSel', items: 'itemSel', offered: 'offerSel'};
+const chipEls = {held: 'heldChips', items: 'itemChips', offered: 'offerChips'};
+const $ = id => document.getElementById(id);
+
+function esc(s){return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+
+function renderChips(key){
+  const el = $(chipEls[key]);
+  if(!state[key].length){ el.innerHTML = '<span class="empty">none yet</span>'; return; }
+  el.innerHTML = state[key].map((n,i) => `<span class="chip" data-key="${key}" data-i="${i}" title="Click to remove">${esc(n)} ×</span>`).join('');
+}
+
+document.addEventListener('click', e => {
+  const add = e.target.closest('[data-add]');
+  if(add){
+    const key = add.dataset.add, v = $(sels[key]).value;
+    if(!v || state[key].length >= limits[key]) return;
+    if(key !== 'items' && state[key].includes(v)) return;
+    state[key].push(v); renderChips(key); return;
+  }
+  const chip = e.target.closest('.chip');
+  if(chip){ state[chip.dataset.key].splice(+chip.dataset.i, 1); renderChips(chip.dataset.key); }
+});
+
+async function api(path, body){
+  $('err').textContent = '';
+  const r = await fetch(path, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)} : undefined);
+  const data = await r.json();
+  if(!r.ok){ $('err').textContent = data.detail || 'Request failed'; throw new Error(data.detail); }
+  return data;
+}
+
+const fmt = n => n.toFixed(2);
+
+$('rankBtn').onclick = async () => {
+  if(!state.offered.length){ $('err').textContent = 'Add at least one offered augment.'; return; }
+  const {results} = await api('/api/augments/rank', {held_augments: state.held, items: state.items, offered: state.offered});
+  $('out').innerHTML = '<h2>Augment ranking</h2>' + results.map((r,i) => `
+    <div class="card ${i===0?'best':''}">
+      <h3>${i===0?'★ ':''}${esc(r.augment)}</h3>
+      <div class="stats">Expected placement <b>${fmt(r.expected_placement)}</b> ·
+        Top-4 chance <b>${Math.round(r.top4_prob*100)}%</b> ·
+        <span class="${r.delta<0?'good':'bad'}">${r.delta<0?'':'+'}${fmt(r.delta)} vs. no pick</span></div>
+      <div class="stats">Pairs best with <b>${esc(r.best_comp)}</b> (≈${fmt(r.best_comp_placement)})</div>
+    </div>`).join('');
+};
+
+$('buildBtn').onclick = async () => {
+  const {results} = await api('/api/builds', {augments: state.held, items: state.items, top_n: 3});
+  $('out').innerHTML = '<h2>Recommended builds</h2>' + results.map((r,i) => `
+    <div class="card ${i===0?'best':''}">
+      <h3>${i===0?'★ ':''}${esc(r.comp)}</h3>
+      <div class="stats">Expected placement <b>${fmt(r.expected_placement)}</b> · Top-4 chance <b>${Math.round(r.top4_prob*100)}%</b></div>
+      ${r.items_you_have.length?`<div class="stats">Items you already have: <b>${r.items_you_have.map(esc).join(', ')}</b></div>`:''}
+      ${r.items_to_look_for.length?`<div class="stats">Look for: ${r.items_to_look_for.map(esc).join(', ')}</div>`:''}
+      ${r.reasons.length?`<ul>${r.reasons.map(x=>`<li>${esc(x.name)} <span class="${x.impact>0?'good':'bad'}">${x.impact>0?'helps':'hurts'} by ${fmt(Math.abs(x.impact))} placements</span></li>`).join('')}</ul>`:''}
+    </div>`).join('');
+};
+
+(async () => {
+  try{
+    const cat = await api('/api/catalog');
+    const fill = (id, list) => $(id).innerHTML = list.map(n => `<option>${esc(n)}</option>`).join('');
+    fill('heldSel', cat.augments); fill('offerSel', cat.augments); fill('itemSel', cat.items);
+    Object.keys(chipEls).forEach(renderChips);
+    const m = await api('/api/metrics');
+    $('foot').textContent = `Model held-out MAE (early-game view): ${fmt(m.early_game.mae)} vs ${fmt(m.early_game.baseline_mae)} baseline · top-4 AUC ${fmt(m.early_game.top4_auc)}`;
+  }catch(e){}
+})();
+</script>
+</body>
+</html>
