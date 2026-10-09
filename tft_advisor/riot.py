@@ -75,38 +75,72 @@ def dominant_trait(participant: dict) -> str | None:
     return best["name"]
 
 
+def _unit_record(u: dict) -> dict:
+    return {
+        "id": u.get("character_id"),
+        "tier": int(u.get("tier", 1)),          # star level
+        "rarity": u.get("rarity"),
+        "items": list(u.get("itemNames", [])),
+    }
+
+
 def match_to_rows(match: dict, game_id: int, ranked_only: bool = True) -> list[dict]:
+    """One row per player. Augments are optional: Set 18 matches no longer include them."""
     info = match.get("info", {})
     if ranked_only and info.get("queue_id") != RANKED_QUEUE_ID:
         return []
+    match_id = match.get("metadata", {}).get("match_id")
     rows = []
     for p in info.get("participants", []):
         comp = dominant_trait(p)
-        augments = p.get("augments", [])
-        if comp is None or not augments:
+        units = [_unit_record(u) for u in p.get("units", []) if u.get("character_id")]
+        if comp is None or not units:
             continue
-        items = [i for u in p.get("units", []) for i in u.get("itemNames", [])]
         rows.append(
-            {"game_id": game_id, "placement": int(p["placement"]), "comp": comp,
-             "augments": list(augments), "items": items}
+            {
+                "game_id": game_id,
+                "match_id": match_id,
+                "set_number": info.get("tft_set_number"),
+                "game_version": info.get("game_version"),
+                "placement": int(p["placement"]),
+                "level": p.get("level"),
+                "comp": comp,
+                "augments": list(p.get("augments") or []),
+                "items": [i for u in units for i in u["items"]],
+                "units": units,
+                "traits": [
+                    {k: t.get(k) for k in ("name", "num_units", "style", "tier_current")}
+                    for t in p.get("traits", [])
+                    if t.get("style", 0) > 0          # keep only active traits
+                ],
+            }
         )
     return rows
 
 
-def collect(client: RiotClient, players: int = 50, matches_per_player: int = 20) -> pd.DataFrame:
+def collect(client: RiotClient, players: int = 50, matches_per_player: int = 20,
+            verbose: bool = True) -> pd.DataFrame:
     """Crawl top-ladder players' recent ranked games into a DataFrame (deduplicated by match)."""
+    puuids = client.challenger_puuids()[:players]
+    if verbose:
+        print(f"ladder: {len(puuids)} players")
     seen: set[str] = set()
     rows: list[dict] = []
-
-    def _ids() -> Iterator[str]:
-        for puuid in client.challenger_puuids()[:players]:
-            for mid in client.match_ids(puuid, matches_per_player):
-                if mid not in seen:
-                    seen.add(mid)
-                    yield mid
-
-    for game_id, mid in enumerate(_ids()):
-        m = client.match(mid)
-        if m:
-            rows.extend(match_to_rows(m, game_id))
+    fetched = usable = 0
+    for puuid in puuids:
+        for mid in client.match_ids(puuid, matches_per_player):
+            if mid in seen:
+                continue
+            seen.add(mid)
+            m = client.match(mid)
+            if not m:
+                continue
+            fetched += 1
+            new = match_to_rows(m, game_id=len(seen))
+            usable += bool(new)
+            rows.extend(new)
+            if verbose and fetched % 25 == 0:
+                print(f"  {fetched} matches fetched, {usable} ranked, {len(rows)} rows so far")
+    if verbose:
+        print(f"done: {len(seen)} unique match ids, {fetched} fetched, {usable} ranked, {len(rows)} rows")
     return pd.DataFrame(rows)
